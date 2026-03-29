@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Конвертер в DXF</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <style>
+        :root { --primary: #1e6f5c; --bg: #f1f5f9; --card: #ffffff; }
+        * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body { background: var(--bg); font-family: system-ui, -apple-system, sans-serif; color: #1e293b; padding: 10px; }
+        .container { max-width: 850px; margin: 0 auto; }
+        .card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
+        .card-title { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 12px; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .control-group { background: #f8fafc; padding: 10px; border-radius: 12px; border: 1px solid #e2e8f0; }
+        label { font-size: 0.7rem; font-weight: 600; display: block; margin-bottom: 4px; color: #475569; }
+        input[type="range"], input[type="number"] { width: 100%; cursor: pointer; }
+        .preview-box { background: #000; border-radius: 12px; min-height: 300px; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; border: 2px solid #e2e8f0; }
+        canvas { max-width: 100%; max-height: 75vh; image-rendering: pixelated; }
+        .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+        .btn { border: none; padding: 15px; border-radius: 12px; font-weight: 700; cursor: pointer; transition: 0.2s; text-align: center; font-size: 0.9rem; }
+        .btn-primary { background: var(--primary); color: white; box-shadow: 0 4px 0 #145244; }
+        .btn-primary:active { transform: translateY(2px); box-shadow: 0 2px 0 #145244; }
+        .btn-secondary { background: #cbd5e1; color: #1e293b; }
+        .btn:disabled { opacity: 0.3; pointer-events: none; }
+        #log { font-family: 'Courier New', monospace; font-size: 11px; background: #111; color: #4ade80; padding: 12px; border-radius: 8px; margin-top: 10px; max-height: 100px; overflow-y: auto; border: 1px solid #333; }
+        .status-tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10px; background: #e2e8f0; margin-left: 10px; vertical-align: middle; }
+        
+        /* Стили для нового интерфейса камеры */
+        #camOverlay { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#000; z-index:1000; flex-direction:column; }
+        #videoFeed { width:100%; height:80%; object-fit:cover; }
+        .cam-ui { height:20%; display:flex; justify-content:space-around; align-items:center; background:#111; padding:20px; }
+        .shutter { width:70px; height:70px; border-radius:50%; background:#fff; border:5px solid #555; cursor:pointer; }
+
+        /* Сетка и уровень */
+        .cam-grid { position: absolute; top: 0; left: 0; width: 100%; height: 80%; pointer-events: none; border: 1px solid rgba(255,255,255,0.2); display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1fr 1fr 1fr; }
+        .cam-grid div { border: 0.5px solid rgba(255,255,255,0.15); }
+        #levelContainer { position: absolute; top: 40%; left: 50%; width: 40px; height: 40px; border: 2px solid rgba(255,255,255,0.5); border-radius: 50%; transform: translate(-50%, -50%); }
+        #levelDot { position: absolute; top: 50%; left: 50%; width: 8px; height: 8px; background: #ff3b30; border-radius: 50%; transform: translate(-50%, -50%); transition: 0.1s linear; }
+    </style>
+</head>
+<body>
+
+<div id="camOverlay">
+    <video id="videoFeed" autoplay playsinline></video>
+    <div class="cam-grid"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+    <div id="levelContainer"><div id="levelDot"></div></div>
+    <div class="cam-ui">
+        <button class="btn btn-secondary" onclick="stopCamera()">Отмена</button>
+        <div class="shutter" onclick="captureFrame()"></div>
+        <div style="width:70px"></div>
+    </div>
+</div>
+
+<div class="container">
+    <h1 style="font-size: 18px; font-weight: 800; color: #0f172a; text-align: center; margin-bottom: 20px; margin-top: 20px; line-height: 1.2;">
+        Конвертер в DXF (из файлов PDF, JPG, JPEG, SVG, PNG, BMP) с предварительным просмотром результата
+    </h1>
+
+    <div class="card">
+        <div class="card-title">1. Импорт чертежа <span class="status-tag">Все форматы</span></div>
+        <div class="btn-row">
+            <button class="btn btn-secondary" onclick="$('fileIn').click()">📄 Открыть файл</button>
+            <button class="btn btn-secondary" onclick="startCamera()">📸 Камера</button>
+        </div>
+        <input type="file" id="fileIn" hidden accept="image/*,.pdf,.svg">
+        <input type="file" id="camFallback" hidden accept="image/*" capture="environment">
+    </div>
+
+    <div class="card">
+        <div class="card-title">2. Настройка контура</div>
+        <div class="controls">
+            <div class="control-group">
+                <label>Порог (Threshold): <span id="vTh">128</span></label>
+                <input type="range" id="threshold" min="0" max="255" value="128">
+                <label style="margin-top:10px; cursor:pointer;"><input type="checkbox" id="invert"> Инвертировать цвета</label>
+            </div>
+            <div class="control-group">
+                <label>Реальная ширина (мм):</label>
+                <input type="number" id="realWidth" value="100" step="1">
+                <label style="margin-top:10px">Фильтр шума: <span id="vNoise">5</span></label>
+                <input type="range" id="noise" min="0" max="40" value="5">
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title">3. Анализ геометрии</div>
+        <div class="preview-box">
+            <canvas id="mainCanvas"></canvas>
+        </div>
+        <div id="log">Ожидание файла... (Поддерживаются векторные и растровые форматы)</div>
+    </div>
+
+    <div class="btn-row">
+        <button id="processBtn" class="btn btn-primary" disabled>🔍 Найти штрихи</button>
+        <button id="saveBtn" class="btn btn-primary" style="background:#0f172a; box-shadow: 0 4px 0 #000;" disabled>💾 Сохранить DXF</button>
+    </div>
+</div>
+
+<canvas id="bufferCanvas" style="display:none;"></canvas>
+
+<script>
+    const $ = id => document.getElementById(id);
+    const pdfjsLib = window['pdfjs-dist/build/pdf'];
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+
+    let strokes = [];
+    let imgScale = 1; 
+    let stream = null;
+
+    const log = m => { const l = $('log'); l.innerText += '\n> ' + m; l.scrollTop = l.scrollHeight; };
+
+    /* Логика Stream API для камеры с автоматическим переключателем (fallback) */
+    async function startCamera() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            log("Stream API не поддерживается. Переключение на системную камеру...");
+            $('camFallback').click();
+            return;
+        }
+
+        try {
+            log("Запрос доступа к камере...");
+            stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { facingMode: "environment", width: { ideal: 1920 } } 
+            });
+            $('videoFeed').srcObject = stream;
+            $('camOverlay').style.display = 'flex';
+            initLevel();
+        } catch (err) {
+            log("Ошибка прямого доступа: " + err.message + ". Использую системную камеру.");
+            $('camFallback').click();
+        }
+    }
+
+    function initLevel() {
+        if (window.DeviceOrientationEvent) {
+            window.addEventListener('deviceorientation', handleOrientation);
+        }
+    }
+
+    function handleOrientation(event) {
+        const dot = $('levelDot');
+        const container = $('levelContainer');
+        if (!dot || $('camOverlay').style.display === 'none') return;
+
+        let x = event.beta;  // Наклон вперед/назад (-180 to 180)
+        let y = event.gamma; // Наклон влево/вправо (-90 to 90)
+
+        // Центрируем при 0 градусах (телефон лежит горизонтально)
+        let limit = 15;
+        let posX = Math.max(-limit, Math.min(limit, y)) * 1.3;
+        let posY = Math.max(-limit, Math.min(limit, x)) * 1.3;
+
+        dot.style.left = (50 + posX) + '%';
+        dot.style.top = (50 + posY) + '%';
+
+        // Зеленый цвет, если телефон ровный
+        if (Math.abs(x) < 2 && Math.abs(y) < 2) {
+            dot.style.background = '#4ade80';
+            container.style.borderColor = '#4ade80';
+        } else {
+            dot.style.background = '#ff3b30';
+            container.style.borderColor = 'rgba(255,255,255,0.5)';
+        }
+    }
+
+    function stopCamera() {
+        if (stream) {
+            stream.getTracks().forEach(track => track.stop());
+            $('camOverlay').style.display = 'none';
+            window.removeEventListener('deviceorientation', handleOrientation);
+        }
+    }
+
+    function captureFrame() {
+        const video = $('videoFeed');
+        const bc = $('bufferCanvas');
+        const mc = $('mainCanvas');
+        
+        bc.width = video.videoWidth;
+        bc.height = video.videoHeight;
+        bc.getContext('2d').drawImage(video, 0, 0);
+        
+        stopCamera();
+        log("Кадр захвачен успешно.");
+        finishLoading(bc);
+    }
+
+    const handleInput = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        
+        $('processBtn').disabled = true;
+        $('saveBtn').disabled = true;
+        const ext = file.name.split('.').pop().toLowerCase();
+
+        if (ext === "pdf") {
+            await loadPDF(file);
+        } else if (ext === "svg") {
+            await loadSVG(file);
+        } else {
+            await loadIMG(file);
+        }
+    };
+
+    async function loadPDF(file) {
+        log("Рендеринг PDF...");
+        const arrayBuffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+        const page = await pdf.getPage(1);
+        const viewport = page.getViewport({ scale: 2.5 }); 
+        const bc = $('bufferCanvas');
+        bc.width = viewport.width; bc.height = viewport.height;
+        await page.render({ canvasContext: bc.getContext('2d'), viewport: viewport }).promise;
+        finishLoading(bc);
+    }
+
+    async function loadSVG(file) {
+        log("Оптимизация SVG вектора...");
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const bc = $('bufferCanvas');
+        const qualityScale = 4.0;
+        bc.width = img.width * qualityScale;
+        bc.height = img.height * qualityScale;
+        const ctx = bc.getContext('2d');
+        ctx.fillStyle = "white"; 
+        ctx.fillRect(0,0,bc.width,bc.height);
+        ctx.drawImage(img, 0, 0, bc.width, bc.height);
+        URL.revokeObjectURL(url);
+        finishLoading(bc);
+    }
+
+    async function loadIMG(file) {
+        log("Загрузка растра...");
+        const img = new Image();
+        img.src = URL.createObjectURL(file);
+        await img.decode();
+        const bc = $('bufferCanvas');
+        const s = Math.min(1, 1600 / Math.max(img.width, img.height)); 
+        bc.width = img.width * s; bc.height = img.height * s;
+        bc.getContext('2d').drawImage(img, 0, 0, bc.width, bc.height);
+        finishLoading(bc);
+    }
+
+    function finishLoading(canvas) {
+        const mc = $('mainCanvas');
+        mc.width = canvas.width; mc.height = canvas.height;
+        imgScale = canvas.width;
+        drawPreview();
+        $('processBtn').disabled = false;
+        log(`Файл готов. Разрешение анализа: ${mc.width}x${mc.height}px`);
+    }
+
+    function drawPreview() {
+        if(!$('bufferCanvas').width) return;
+        const bc = $('bufferCanvas');
+        const mc = $('mainCanvas');
+        const mctx = mc.getContext('2d');
+        const data = bc.getContext('2d').getImageData(0,0,bc.width,bc.height);
+        const d = data.data;
+        const thr = parseInt($('threshold').value);
+        const inv = $('invert').checked;
+
+        for(let i=0; i<d.length; i+=4) {
+            let v = (0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2]) < thr ? 0 : 255;
+            if(inv) v = 255 - v;
+            d[i]=d[i+1]=d[i+2]=v; d[i+3]=255;
+        }
+        mctx.putImageData(data, 0, 0);
+    }
+
+    function getBulge(p1, p2, p3) {
+        const a = Math.hypot(p2[0]-p1[0], p2[1]-p1[1]);
+        const b = Math.hypot(p3[0]-p2[0], p3[1]-p2[1]);
+        const c = Math.hypot(p3[0]-p1[0], p3[1]-p1[1]);
+        if(c < 3) return 0;
+        const s = (a + b + c) / 2;
+        const area = Math.sqrt(Math.max(0, s * (s-a) * (s-b) * (s-c)));
+        const h = (2 * area) / c;
+        if(h < 0.8) return 0; 
+        
+        const angle = Math.abs(Math.atan2(p3[1]-p2[1], p3[0]-p2[0]) - Math.atan2(p2[1]-p1[1], p2[0]-p1[0]));
+        if (angle > 0.8) return 0; 
+
+        const bulge = (4 * h) / c;
+        const cross = (p2[1]-p1[1])*(p3[0]-p2[0]) - (p2[0]-p1[0])*(p3[1]-p2[1]);
+        return cross > 0 ? -bulge : bulge;
+    }
+
+    function fitCircleLSM(points) {
+        if (points.length < 3) return null;
+        let sumX = 0, sumY = 0, sumX2 = 0, sumY2 = 0, sumX3 = 0, sumY3 = 0, sumXY = 0, sumX2Y = 0, sumXY2 = 0;
+        const n = points.length;
+        for (let p of points) {
+            let x = p[0], y = p[1];
+            sumX += x; sumY += y; sumX2 += x*x; sumY2 += y*y;
+            sumX3 += x*x*x; sumY3 += y*y*y; sumXY += x*y;
+            sumX2Y += x*x*y; sumXY2 += x*y*y;
+        }
+        let C = n * sumX2 - sumX * sumX;
+        let D = n * sumXY - sumX * sumY;
+        let E = n * sumX3 + n * sumXY2 - (sumX2 + sumY2) * sumX;
+        let G = n * sumY2 - sumY * sumY;
+        let H = n * sumX2Y + n * sumY3 - (sumX2 + sumY2) * sumY;
+        let a = (H * D - E * G) / (C * G - D * D);
+        let b = (H * C - E * D) / (D * D - C * G);
+        let center = [a / -2, b / -2];
+        return center;
+    }
+
+    $('processBtn').onclick = async () => {
+        log("Анализ геометрии и оптимизация...");
+        const mc = $('mainCanvas');
+        const w = mc.width, h = mc.height;
+        const data = mc.getContext('2d').getImageData(0,0,w,h).data;
+        let bin = new Uint8Array(w*h);
+        for(let i=0; i<data.length; i+=4) bin[i/4] = data[i] === 0 ? 1 : 0;
+        await new Promise(r => setTimeout(r, 50));
+        
+        let paths = trace(bin, w, h);
+        const minL = parseInt($('noise').value);
+        let filteredStrokes = paths.filter(p => p.length > minL);
+
+        if (filteredStrokes.length > 1) {
+            let optimized = [filteredStrokes.shift()];
+            while (filteredStrokes.length > 0) {
+                let lastPoint = optimized[optimized.length - 1][optimized[optimized.length - 1].length - 1];
+                let idx = 0, minD = Infinity;
+                for (let i = 0; i < filteredStrokes.length; i++) {
+                    let d = Math.hypot(filteredStrokes[i][0][0] - lastPoint[0], filteredStrokes[i][0][1] - lastPoint[1]);
+                    if (d < minD) { minD = d; idx = i; }
+                }
+                optimized.push(filteredStrokes.splice(idx, 1)[0]);
+            }
+            strokes = optimized;
+        } else {
+            strokes = filteredStrokes;
+        }
+
+        log(`Готово. Контуров: ${strokes.length}. Путь оптимизирован.`);
+        $('saveBtn').disabled = false;
+    };
+
+    function trace(bin, w, h) {
+        const visited = new Uint8Array(w*h);
+        const paths = [];
+        for(let i=0; i<w*h; i++) {
+            if(bin[i] && !visited[i]) {
+                let p = [];
+                let curr = i;
+                while(curr !== -1) {
+                    visited[curr] = 1;
+                    p.push([curr % w, Math.floor(curr / w)]);
+                    let next = -1;
+                    let cx = curr % w, cy = Math.floor(curr / w);
+                    for(let dy=-1; dy<=1; dy++) {
+                        for(let dx=-1; dx<=1; dx++) {
+                            let nx = cx+dx, ny = cy+dy;
+                            if(nx>=0 && nx<w && ny>=0 && ny<h) {
+                                let idx = ny*w + nx;
+                                if(bin[idx] && !visited[idx]) { next = idx; break; }
+                            }
+                        }
+                        if(next !== -1) break;
+                    }
+                    curr = next;
+                }
+                if(p.length > 2) paths.push(p);
+            }
+        }
+        return paths;
+    }
+
+    $('saveBtn').onclick = () => {
+        const mmWidth = parseFloat($('realWidth').value) || 100;
+        const scale = mmWidth / imgScale;
+        const h = $('mainCanvas').height;
+        let d = ["0", "SECTION", "2", "ENTITIES"];
+        strokes.forEach(path => {
+            d.push("0", "LWPOLYLINE", "8", "0", "90", path.length, "70", "0");
+            for(let i=0; i<path.length; i++) {
+                d.push("10", (path[i][0] * scale).toFixed(4), "20", ((h - path[i][1]) * scale).toFixed(4));
+                if(i < path.length - 2) {
+                    const b = getBulge(path[i], path[i+1], path[i+2]);
+                    if(Math.abs(b) > 0.03) { d.push("42", b.toFixed(4)); i++; }
+                }
+            }
+        });
+        d.push("0", "ENDSEC", "0", "EOF");
+        const blob = new Blob([d.join("\n")], {type: 'application/dxf'});
+        const a = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        a.href = url;
+        a.download = `CNC_Pro_${mmWidth}mm.dxf`;
+        a.click();
+        log("Профессиональный DXF успешно сохранен.");
+    };
+
+    $('threshold').oninput = () => { $('vTh').innerText = $('threshold').value; drawPreview(); };
+    $('noise').oninput = () => { $('vNoise').innerText = $('noise').value; };
+    $('fileIn').onchange = handleInput;
+    $('camFallback').onchange = handleInput; // Обработка снимка с системной камеры
+    $('invert').onchange = drawPreview;
+</script>
+</body>
+</html>
